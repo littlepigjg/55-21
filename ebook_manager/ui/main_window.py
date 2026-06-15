@@ -2,10 +2,10 @@ from pathlib import Path
 
 from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QSplitter,
-    QStatusBar, QMessageBox, QTabWidget, QLabel, QApplication,
-    QFileDialog
+    QStatusBar, QTabWidget, QLabel, QApplication,
+    QFileDialog, QAction, QMenu
 )
-from PyQt6.QtCore import Qt, QThread, pyqtSignal
+from PyQt6.QtCore import Qt, QThread, pyqtSignal, QObject
 from PyQt6.QtGui import QAction, QIcon
 
 from ..models import BookMeta
@@ -14,6 +14,7 @@ from ..metadata_parser import MetadataParser
 from ..metadata_editor import MetadataEditor
 from ..network_source import NetworkSourceManager
 from ..converter import FormatConverter
+from ..theme import ThemeManager, ThemedMessageBox
 
 from .scanner_panel import ScannerPanel
 from .book_table import BookTableWidget
@@ -21,6 +22,8 @@ from .edit_panel import MetadataEditPanel
 from .search_dialog import OnlineSearchDialog
 from .convert_dialog import ConvertDialog
 from .workers import ScanWorker, ParseWorker
+from .theme_dialog import ThemeSettingsDialog
+from .theme_market_dialog import ThemeMarketDialog
 
 
 class MainWindow(QMainWindow):
@@ -35,10 +38,13 @@ class MainWindow(QMainWindow):
         self._editor = MetadataEditor()
         self._source_manager = NetworkSourceManager()
         self._converter = FormatConverter()
+        self._theme_mgr = ThemeManager.instance()
 
         self._init_ui()
         self._init_menu()
         self._init_statusbar()
+
+        self._theme_mgr.theme_changed.connect(self._on_theme_changed)
 
     def _init_ui(self):
         central = QWidget()
@@ -66,52 +72,6 @@ class MainWindow(QMainWindow):
         splitter.setStretchFactor(0, 3)
         splitter.setStretchFactor(1, 1)
         main_layout.addWidget(splitter)
-
-        self.setStyleSheet("""
-            QMainWindow { background: #f5f6fa; }
-            QGroupBox {
-                font-weight: bold;
-                border: 1px solid #ddd;
-                border-radius: 6px;
-                margin-top: 8px;
-                padding-top: 16px;
-            }
-            QGroupBox::title {
-                subcontrol-origin: margin;
-                left: 12px;
-                padding: 0 6px;
-            }
-            QTableWidget {
-                border: 1px solid #ddd;
-                border-radius: 4px;
-                gridline-color: #eee;
-                selection-background-color: #4a9eff33;
-                selection-color: #000;
-            }
-            QTableWidget::item:hover { background: #f0f7ff; }
-            QHeaderView::section {
-                background: #fafafa;
-                border: none;
-                border-bottom: 2px solid #ddd;
-                padding: 6px;
-                font-weight: bold;
-            }
-            QLineEdit, QTextEdit, QComboBox {
-                border: 1px solid #ddd;
-                border-radius: 4px;
-                padding: 4px 8px;
-            }
-            QLineEdit:focus, QTextEdit:focus {
-                border-color: #4a9eff;
-            }
-            QPushButton {
-                border: 1px solid #ddd;
-                border-radius: 4px;
-                padding: 4px 12px;
-                background: white;
-            }
-            QPushButton:hover { background: #f0f7ff; border-color: #4a9eff; }
-        """)
 
     def _init_menu(self):
         menubar = self.menuBar()
@@ -148,10 +108,64 @@ class MainWindow(QMainWindow):
         calibre_status.triggered.connect(self._check_calibre)
         tool_menu.addAction(calibre_status)
 
+        theme_menu = menubar.addMenu("主题(&M)")
+
+        light_action = QAction("☀️ 浅色主题", self)
+        light_action.triggered.connect(lambda: self._apply_theme("light"))
+        theme_menu.addAction(light_action)
+
+        dark_action = QAction("🌙 深色主题", self)
+        dark_action.triggered.connect(lambda: self._apply_theme("dark"))
+        theme_menu.addAction(dark_action)
+
+        theme_menu.addSeparator()
+
+        self._custom_theme_actions = []
+        self._rebuild_custom_theme_menu()
+
+        theme_menu.addSeparator()
+
+        theme_settings_action = QAction("🎨 主题设置...", self)
+        theme_settings_action.triggered.connect(self._open_theme_settings)
+        theme_menu.addAction(theme_settings_action)
+
+        theme_market_action = QAction("🛒 主题市场...", self)
+        theme_menu.addAction(theme_market_action)
+        theme_market_action.triggered.connect(self._open_theme_market)
+
         help_menu = menubar.addMenu("帮助(&H)")
         about_action = QAction("关于(&A)", self)
         about_action.triggered.connect(self._show_about)
         help_menu.addAction(about_action)
+
+        self._theme_mgr.theme_list_changed.connect(self._rebuild_custom_theme_menu)
+
+    def _rebuild_custom_theme_menu(self):
+        pass
+
+    def _apply_theme(self, theme_id: str):
+        self._theme_mgr.apply_theme(theme_id, animate=True)
+
+    def _open_theme_settings(self):
+        dialog = ThemeSettingsDialog(self)
+        dialog.theme_applied.connect(self._on_theme_applied)
+        dialog.exec()
+
+    def _open_theme_market(self):
+        dialog = ThemeMarketDialog(self)
+        dialog.theme_downloaded.connect(self._on_theme_downloaded)
+        dialog.exec()
+
+    def _on_theme_changed(self, theme_id: str):
+        theme = self._theme_mgr.get_theme(theme_id)
+        if theme:
+            self.statusBar().showMessage(f"已切换到: {theme.get('name', theme_id)}")
+
+    def _on_theme_applied(self, theme_id: str):
+        self._on_theme_changed(theme_id)
+
+    def _on_theme_downloaded(self, theme_id: str):
+        self._on_theme_changed(theme_id)
 
     def _init_statusbar(self):
         self.statusBar().showMessage("就绪")
@@ -199,22 +213,21 @@ class MainWindow(QMainWindow):
 
     def _on_search_meta_requested(self, books: list):
         if not books:
-            QMessageBox.information(self, "提示", "请先选择书籍")
+            ThemedMessageBox.information(self, "提示", "请先选择书籍")
             return
         dialog = OnlineSearchDialog(books, self._source_manager, self)
         if dialog.exec() == OnlineSearchDialog.DialogCode.Accepted:
             data = dialog.get_selected_data()
             if data:
-                overwrite = QMessageBox.question(
+                overwrite = ThemedMessageBox.question(
                     self,
                     "确认",
                     "是否用搜索结果覆盖已有元数据？\n选\"是\"覆盖全部，选\"否\"仅填充空字段",
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No | QMessageBox.StandardButton.Cancel,
                 )
-                if overwrite == QMessageBox.StandardButton.Cancel:
+                if overwrite == ThemedMessageBox.StandardButton.Cancel:
                     return
                 for book in books:
-                    self._editor.merge_from_source(book, data, overwrite=(overwrite == QMessageBox.StandardButton.Yes))
+                    self._editor.merge_from_source(book, data, overwrite=(overwrite == ThemedMessageBox.StandardButton.Yes))
                     if book.file_format == "epub":
                         self._editor.save_epub_metadata(book)
                 self.book_table.load_books(self._books)
@@ -224,7 +237,7 @@ class MainWindow(QMainWindow):
         if not books:
             books = self.book_table.get_selected_books()
         if not books:
-            QMessageBox.information(self, "提示", "请先选择要转换的书籍")
+            ThemedMessageBox.information(self, "提示", "请先选择要转换的书籍")
             return
         dialog = ConvertDialog(books, self._converter, self)
         dialog.exec()
@@ -262,9 +275,9 @@ class MainWindow(QMainWindow):
 
     def _check_calibre(self):
         if self._converter.is_calibre_available:
-            QMessageBox.information(self, "Calibre 状态", "✅ Calibre (ebook-convert) 已安装且可用")
+            ThemedMessageBox.information(self, "Calibre 状态", "✅ Calibre (ebook-convert) 已安装且可用")
         else:
-            QMessageBox.warning(
+            ThemedMessageBox.warning(
                 self, "Calibre 状态",
                 "❌ 未检测到 Calibre\n\n格式转换功能需要 Calibre 支持。\n"
                 "请从 https://calibre-ebook.com 下载安装，\n"
@@ -272,10 +285,11 @@ class MainWindow(QMainWindow):
             )
 
     def _show_about(self):
-        QMessageBox.about(
+        ThemedMessageBox.about(
             self, "关于",
             "📚 电子书元数据管理器 v1.0\n\n"
             "支持 EPUB/MOBI/PDF 元数据编辑与格式转换\n"
             "元数据来源: 豆瓣读书、OpenLibrary\n"
-            "格式转换依赖: Calibre (ebook-convert)"
+            "格式转换依赖: Calibre (ebook-convert)\n\n"
+            "主题系统: 支持浅色/深色主题，自定义主题与主题市场"
         )
